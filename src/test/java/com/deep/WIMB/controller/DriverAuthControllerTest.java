@@ -8,6 +8,7 @@ package com.deep.WIMB.controller;
 
 import com.deep.WIMB.TestFields;
 import com.deep.WIMB.service.ClientIpResolver;
+import com.deep.WIMB.service.DepotService;
 import com.deep.WIMB.service.DriverAccessService;
 import com.deep.WIMB.service.DriverTokenService;
 import com.deep.WIMB.service.LoginRateLimiter;
@@ -59,7 +60,15 @@ class DriverAuthControllerTest {
             }
         };
 
-        controller = new DriverAuthController(access, tokens, limiter, resolver);
+        // Linking the bus to its depot touches the database, which this test doesn't have
+        DepotService depots = new DepotService(null, null, null, null) {
+            @Override
+            public boolean claimBusForLogin(String depotName, String busNumber) {
+                return true;
+            }
+        };
+
+        controller = new DriverAuthController(access, depots, tokens, limiter, resolver);
     }
 
     private static Map<String, String> body(String depot, String code, String bus) {
