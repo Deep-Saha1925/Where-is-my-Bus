@@ -344,6 +344,10 @@ async function manualReload() {
     if (!stompClient || !stompClient.connected) scheduleWsReconnect();
   } catch (_) { ok = false; }
 
+  // Pressing refresh is an explicit "show me the bus": bring it back to the middle even if the
+  // passenger had scrolled away (live updates alone still never move the page).
+  if (ok) recenterOnBus();
+
   const wait = Math.max(0, RELOAD_MIN_SPIN_MS - (Date.now() - started));
   setTimeout(() => {
     if (btn) btn.classList.remove("spinning");
@@ -646,6 +650,15 @@ function scrollBusToCenter() {
   const y = rect.top + window.scrollY - topH - (visible - rect.height) / 2;
   window.scrollTo({ top: Math.max(0, y), behavior: "instant" });
   return true;
+}
+
+/* Used by the Refresh button. Ignores an earlier manual scroll; a scroll made after this
+   (during the short settle wait below) still wins, so the page never fights the passenger. */
+function recenterOnBus() {
+  userMovedView = false;
+  if (!scrollBusToCenter()) return;          // no bus position yet: nothing to centre on
+  centeredOnBus = true;
+  setTimeout(() => { if (!userMovedView) scrollBusToCenter(); }, 450);
 }
 
 function centerOnBusOnce() {
