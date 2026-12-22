@@ -9,6 +9,7 @@ package com.deep.WIMB.controller;
 import com.deep.WIMB.model.DriverReport;
 import com.deep.WIMB.repository.DriverReportRepository;
 import com.deep.WIMB.service.ClientIpResolver;
+import com.deep.WIMB.service.ReportLocks;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -32,10 +33,12 @@ import java.util.regex.Pattern;
  * admin triages everything in one "Driver Reports" tab.
  *
  * Because anyone can call it, it is guarded three ways:
- *   - per IP:   MAX_PER_IP_PER_HOUR reports an hour (in-memory, like LoginRateLimiter)
+ *   - per IP:   MAX_PER_IP_PER_HOUR reports an hour and MAX_PER_IP_PER_DAY a day (in-memory, like LoginRateLimiter)
  *   - per bus:  MAX_PER_BUS_PER_HOUR passenger reports an hour about one bus number
  *   - global:   MAX_TOTAL_PER_HOUR passenger reports an hour (stops IP-rotating floods)
  * plus a hidden "website" honeypot field that real users never fill in.
+ * The database-based limits are checked and the report saved under one lock (ReportLocks), so
+ * parallel requests cannot all pass the same count.
  */
 @RestController
 @RequestMapping("/api/passenger/reports")
@@ -46,10 +49,12 @@ public class PassengerReportController {
             "LOCATION_WRONG", "BUS_NOT_RUNNING", "CONDUCT", "APP_PROBLEM", DriverReport.OTHER);
 
     private static final int MAX_PER_IP_PER_HOUR = 3;
+    private static final int MAX_PER_IP_PER_DAY = 10;
     private static final int MAX_PER_BUS_PER_HOUR = 10;
     private static final int MAX_TOTAL_PER_HOUR = 60;
     private static final int MAX_TRACKED_IPS = 20_000; // memory guard against random-key flooding
     private static final long HOUR_MS = 3_600_000L;
+    private static final long DAY_MS = 24 * HOUR_MS;
 
     /** Letters, digits, space, dash, slash, dot only (e.g. "WB-23A-1245"). */
     private static final Pattern BUS_PATTERN = Pattern.compile("^[A-Za-z0-9 ./-]{1,40}$");
@@ -93,30 +98,40 @@ public class PassengerReportController {
         if (contact.length() > 100) contact = contact.substring(0, 100);
         if (bus.isEmpty()) bus = DriverReport.NO_BUS;
 
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime hourAgo = now.minusHours(1);
-
-        if (tooManyFromIp(clientIpResolver.resolve(http))
-                || reportRepository.countBySourceAndCreatedAtAfter(DriverReport.SOURCE_PASSENGER, hourAgo) >= MAX_TOTAL_PER_HOUR
-                || (!DriverReport.NO_BUS.equals(bus)
-                    && reportRepository.countBySourceAndBusNumberAndCreatedAtAfter(
-                            DriverReport.SOURCE_PASSENGER, bus, hourAgo) >= MAX_PER_BUS_PER_HOUR)) {
-            return ResponseEntity.status(429).body(Map.of("error", "Too many reports right now. Please try again later."));
+        if (tooManyFromIp(clientIpResolver.resolve(http))) {
+            return tooMany();
         }
 
-        DriverReport r = new DriverReport();
-        r.setSource(DriverReport.SOURCE_PASSENGER);
-        r.setBusNumber(bus);
-        r.setType(type);
-        r.setPlace(place.isEmpty() ? null : place);
-        r.setDescription(desc);
-        r.setContact(contact.isEmpty() ? null : contact);
-        r.setStatus(DriverReport.NEW);
-        r.setCreatedAt(now);
-        r.setUpdatedAt(now);
-        reportRepository.save(r);
+        final String fBus = bus, fPlace = place, fContact = contact;
+        // One lock for all passenger reports: the global and per-bus counts and the save happen together.
+        return ReportLocks.<ResponseEntity<?>>run("PASSENGER", () -> {
+            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime hourAgo = now.minusHours(1);
+            if (reportRepository.countBySourceAndCreatedAtAfter(DriverReport.SOURCE_PASSENGER, hourAgo) >= MAX_TOTAL_PER_HOUR
+                    || (!DriverReport.NO_BUS.equals(fBus)
+                        && reportRepository.countBySourceAndBusNumberAndCreatedAtAfter(
+                                DriverReport.SOURCE_PASSENGER, fBus, hourAgo) >= MAX_PER_BUS_PER_HOUR)) {
+                return tooMany();
+            }
 
-        return ResponseEntity.ok(Map.of("message", "Report sent to admin"));
+            DriverReport r = new DriverReport();
+            r.setSource(DriverReport.SOURCE_PASSENGER);
+            r.setBusNumber(fBus);
+            r.setType(type);
+            r.setPlace(fPlace.isEmpty() ? null : fPlace);
+            r.setDescription(desc);
+            r.setContact(fContact.isEmpty() ? null : fContact);
+            r.setStatus(DriverReport.NEW);
+            r.setCreatedAt(now);
+            r.setUpdatedAt(now);
+            reportRepository.save(r);
+
+            return ResponseEntity.ok(Map.of("message", "Report sent to admin"));
+        });
+    }
+
+    private static ResponseEntity<?> tooMany() {
+        return ResponseEntity.status(429).body(Map.of("error", "Too many reports right now. Please try again later."));
     }
 
     /** Trims and drops control characters (keeps normal newlines in the description). */
@@ -125,20 +140,22 @@ public class PassengerReportController {
         return s.replaceAll("[\\p{Cntrl}&&[^\\r\\n\\t]]", "").trim();
     }
 
-    /** Records this attempt and says whether the IP is over its hourly limit. */
+    /** Records this attempt and says whether the IP is over its hourly or daily limit. */
     private boolean tooManyFromIp(String ip) {
         long now = System.currentTimeMillis();
         if (hitsByIp.size() > MAX_TRACKED_IPS) {
             hitsByIp.values().removeIf(q -> {
                 synchronized (q) {
-                    return q.isEmpty() || now - q.peekLast() > HOUR_MS;
+                    return q.isEmpty() || now - q.peekLast() > DAY_MS;
                 }
             });
         }
         Deque<Long> q = hitsByIp.computeIfAbsent(ip == null ? "?" : ip, k -> new ArrayDeque<>());
         synchronized (q) {
-            while (!q.isEmpty() && now - q.peekFirst() > HOUR_MS) q.pollFirst();
-            if (q.size() >= MAX_PER_IP_PER_HOUR) return true;
+            while (!q.isEmpty() && now - q.peekFirst() > DAY_MS) q.pollFirst();
+            if (q.size() >= MAX_PER_IP_PER_DAY) return true;
+            long lastHour = q.stream().filter(t -> now - t <= HOUR_MS).count();
+            if (lastHour >= MAX_PER_IP_PER_HOUR) return true;
             q.addLast(now);
             return false;
         }
