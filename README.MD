@@ -895,7 +895,7 @@ Once a driver is logged in (bus + depot code verified), a floating **⚠️ Repo
 Each report also has an optional **place / route** line and a **details** box (5 to 1000 characters). Text only for now, no photos.
 
 - **Who sent it:** the bus number comes from the driver's `X-Driver-Token`, never from the request body, so a driver cannot file a report as another bus.
-- **Spam limit:** at most **5 reports per bus per hour** (HTTP 429 after that).
+- **Spam limit:** at most **5 reports per bus per hour** and **20 per bus per day** (HTTP 429 after that).
 - **Status the driver sees:** *Sent*, *Under review*, *Admin needs more info (contact your depot)*, *Approved*, *Rejected*. The driver also sees the **reply the admin writes for them** (next bullet). The admin's *internal note* is **never** sent to the driver app.
 - **Admin reply (read in the app):** under the status, a green **💬 Reply from admin** box shows what the admin wrote (what information is needed, why a request was rejected, the next step) with the time it was sent. A reply the driver has not opened yet carries a red **NEW** tag, and the **⚠️ Report an issue** button shows a red count of unread replies. The count is checked when the driver logs in and then once a minute while the app is open and visible; opening the report list marks everything as read. "Read" is remembered in the browser only (`localStorage["wimb_rpt_seen"]`), nothing extra is stored on the server, and an edited reply counts as new again. When a report is *Need info* and has a reply, the status line is shortened to *Admin needs more info*, because the reply says what is needed.
 
@@ -927,7 +927,7 @@ Optional: bus number, route / place, and a **phone or email** if the passenger w
 
 - **Same inbox as driver reports:** it lands in the admin **Reports** tab with a 🧍 Passenger badge, the contact line, and the same status workflow and **Publish as notice**. (A passenger report with no bus number is stored with the placeholder `-`, and a notice made from it gets no bus tag.)
 - **Drivers never see them:** a driver's own list and hourly quota count only `source = DRIVER` reports (old rows with no source count as driver reports), so passenger complaints about a bus never appear in that driver's app or use up their 5 reports an hour.
-- **Spam guards** (the endpoint is public, so it is limited three ways): **3 reports per IP per hour** (real IP via `ClientIpResolver`), **10 per bus per hour**, **60 per hour in total**, plus a hidden honeypot field that only bots fill in (they get a fake "sent" and nothing is stored). Over a limit: HTTP 429. Counters are in memory, per instance, like the login limiter.
+- **Spam guards** (the endpoint is public, so it is limited three ways): **3 reports per IP per hour and 10 per IP per day** (real IP via `ClientIpResolver`), **10 per bus per hour**, **60 per hour in total**, plus a hidden honeypot field that only bots fill in (they get a fake "sent" and nothing is stored). Over a limit: HTTP 429. Counters are in memory, per instance, like the login limiter. The per-bus and total counts are checked and the report saved under one lock, so a burst of parallel requests cannot get past them.
 - The bus number is checked (letters, digits, space, `-`, `/`, `.` only, up to 40 characters) and control characters are stripped.
 - Text is always shown escaped, so nothing a passenger types can run as HTML in the admin tab.
 
@@ -946,7 +946,7 @@ Depot staff send requests from the **📝 Request / report** button on the [Depo
 | 💬 Other | Anything else |
 
 - **Who sent it:** the depot name comes from the depot's login, never from the request, so one depot cannot file as another. An optional *related bus* must be one of **that depot's** buses (`400` otherwise).
-- **Spam limit:** at most **10 requests per depot per hour** (HTTP 429 after that).
+- **Spam limit:** at most **10 requests per depot per hour** and **40 per depot per day** (HTTP 429 after that).
 - **What the depot sees back:** the status (*Sent*, *Under review*, *Needs more info*, *Approved*, *Rejected*) and the **reply the admin wrote**. The admin's internal note is never sent. A reply the depot has not opened yet carries a **NEW REPLY** tag and the header button shows a red count; "read" is remembered in the browser only (`localStorage["wimb-seen-replies"]`).
 - **Reply box for depots:** unlike passenger reports, depot reports can be answered, because the depot has a login to read the reply.
 - **Not only requests:** every route change a depot makes itself (add, new stops file, new stops, delete) is also written here as an already-**Approved** entry, so the admin has a record of who changed what (see [Depot Dashboard](#-depot-dashboard)).
