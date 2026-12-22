@@ -9,6 +9,7 @@ package com.deep.WIMB.controller;
 import com.deep.WIMB.model.DriverReport;
 import com.deep.WIMB.repository.DriverReportRepository;
 import com.deep.WIMB.service.DriverTokenService;
+import com.deep.WIMB.service.ReportLocks;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.ResponseEntity;
@@ -33,6 +34,7 @@ public class DriverReportController {
     private static final Set<String> TYPES = Set.of(
             DriverReport.BREAKDOWN, DriverReport.ROAD_BLOCKAGE, DriverReport.ROUTE_REQUEST, DriverReport.OTHER);
     private static final int MAX_PER_HOUR = 5;
+    private static final int MAX_PER_DAY = 20;
 
     private final DriverReportRepository reportRepository;
     private final DriverTokenService driverTokenService;
@@ -67,23 +69,30 @@ public class DriverReportController {
         }
         if (place.length() > 150) place = place.substring(0, 150);
 
-        LocalDateTime now = LocalDateTime.now();
-        if (reportRepository.countDriverReportsSince(bus, now.minusHours(1)) >= MAX_PER_HOUR) {
-            return ResponseEntity.status(429).body(Map.of("error", "Too many reports in the last hour. Please wait."));
-        }
+        final String fPlace = place;
+        // Count and save under one lock per bus, so parallel requests cannot all pass the same count.
+        return ReportLocks.<ResponseEntity<?>>run("DRIVER:" + bus, () -> {
+            LocalDateTime now = LocalDateTime.now();
+            if (reportRepository.countDriverReportsSince(bus, now.minusHours(1)) >= MAX_PER_HOUR) {
+                return ResponseEntity.status(429).body(Map.of("error", "Too many reports in the last hour. Please wait."));
+            }
+            if (reportRepository.countDriverReportsSince(bus, now.minusDays(1)) >= MAX_PER_DAY) {
+                return ResponseEntity.status(429).body(Map.of("error", "Daily report limit reached. Please try again tomorrow."));
+            }
 
-        DriverReport r = new DriverReport();
-        r.setBusNumber(bus);
-        r.setSource(DriverReport.SOURCE_DRIVER);
-        r.setType(type);
-        r.setPlace(place.isEmpty() ? null : place);
-        r.setDescription(desc);
-        r.setStatus(DriverReport.NEW);
-        r.setCreatedAt(now);
-        r.setUpdatedAt(now);
-        reportRepository.save(r);
+            DriverReport r = new DriverReport();
+            r.setBusNumber(bus);
+            r.setSource(DriverReport.SOURCE_DRIVER);
+            r.setType(type);
+            r.setPlace(fPlace.isEmpty() ? null : fPlace);
+            r.setDescription(desc);
+            r.setStatus(DriverReport.NEW);
+            r.setCreatedAt(now);
+            r.setUpdatedAt(now);
+            reportRepository.save(r);
 
-        return ResponseEntity.ok(Map.of("message", "Report sent to admin", "id", r.getId()));
+            return ResponseEntity.ok(Map.of("message", "Report sent to admin", "id", r.getId()));
+        });
     }
 
     /** The logged-in bus's own recent reports, newest first. */

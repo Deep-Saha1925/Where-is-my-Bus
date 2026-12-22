@@ -14,6 +14,7 @@ import com.deep.WIMB.repository.BusRepository;
 import com.deep.WIMB.repository.DepotRepository;
 import com.deep.WIMB.repository.DriverReportRepository;
 import com.deep.WIMB.service.DepotService;
+import com.deep.WIMB.service.ReportLocks;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.ResponseEntity;
@@ -43,6 +44,7 @@ public class DepotReportController {
             DriverReport.ROUTE_REQUEST, DriverReport.ROUTE_CORRECTION, DriverReport.STOP_REQUEST,
             DriverReport.BUS_PROBLEM, DriverReport.OTHER);
     private static final int MAX_PER_HOUR = 10;
+    private static final int MAX_PER_DAY = 40;
 
     private final DriverReportRepository reportRepository;
     private final DepotRepository depotRepository;
@@ -99,25 +101,33 @@ public class DepotReportController {
             bus = found.get().getBusNumber();
         }
 
-        LocalDateTime now = LocalDateTime.now();
-        if (reportRepository.countByDepotNameAndSourceAndCreatedAtAfter(
-                depotName, DriverReport.SOURCE_DEPOT, now.minusHours(1)) >= MAX_PER_HOUR) {
-            return ResponseEntity.status(429).body(Map.of("error", "Too many requests in the last hour. Please wait."));
-        }
+        final String fBus = bus, fPlace = place;
+        // Count and save under one lock per depot, so parallel requests cannot all pass the same count.
+        return ReportLocks.<ResponseEntity<?>>run("DEPOT:" + depotName, () -> {
+            LocalDateTime now = LocalDateTime.now();
+            if (reportRepository.countByDepotNameAndSourceAndCreatedAtAfter(
+                    depotName, DriverReport.SOURCE_DEPOT, now.minusHours(1)) >= MAX_PER_HOUR) {
+                return ResponseEntity.status(429).body(Map.of("error", "Too many requests in the last hour. Please wait."));
+            }
+            if (reportRepository.countByDepotNameAndSourceAndCreatedAtAfter(
+                    depotName, DriverReport.SOURCE_DEPOT, now.minusDays(1)) >= MAX_PER_DAY) {
+                return ResponseEntity.status(429).body(Map.of("error", "Daily request limit reached. Please try again tomorrow."));
+            }
 
-        DriverReport r = new DriverReport();
-        r.setSource(DriverReport.SOURCE_DEPOT);
-        r.setDepotName(depotName);
-        r.setBusNumber(bus);
-        r.setType(type);
-        r.setPlace(place.isEmpty() ? null : place);
-        r.setDescription(desc);
-        r.setStatus(DriverReport.NEW);
-        r.setCreatedAt(now);
-        r.setUpdatedAt(now);
-        reportRepository.save(r);
+            DriverReport r = new DriverReport();
+            r.setSource(DriverReport.SOURCE_DEPOT);
+            r.setDepotName(depotName);
+            r.setBusNumber(fBus);
+            r.setType(type);
+            r.setPlace(fPlace.isEmpty() ? null : fPlace);
+            r.setDescription(desc);
+            r.setStatus(DriverReport.NEW);
+            r.setCreatedAt(now);
+            r.setUpdatedAt(now);
+            reportRepository.save(r);
 
-        return ResponseEntity.ok(Map.of("message", "Sent to admin", "id", r.getId()));
+            return ResponseEntity.ok(Map.of("message", "Sent to admin", "id", r.getId()));
+        });
     }
 
     /** This depot's own requests, newest first. */
