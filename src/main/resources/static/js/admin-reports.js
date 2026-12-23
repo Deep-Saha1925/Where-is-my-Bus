@@ -4,6 +4,7 @@
  */
 (function () {
     var TYPE_LABEL = {
+        SOS: "🚨 PASSENGER SOS",
         BREAKDOWN: "🔧 Breakdown / bus issue",
         ROAD_BLOCKAGE: "🚧 Road blockage / diversion",
         ROUTE_REQUEST: "🗺️ New route / stop request",
@@ -99,7 +100,7 @@
         var contact = r.contact
             ? '<div style="font-size:12.5px;margin-top:4px;">📞 Contact left: <b>' + esc(r.contact) + "</b></div>"
             : "";
-        return '<div class="panel-card" style="margin-bottom:12px;"><div class="panel-card-body">' +
+        return '<div class="panel-card" style="margin-bottom:12px;' + (r.type === "SOS" ? "border:2px solid #ef4444;" : "") + '"><div class="panel-card-body">' +
             '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
             "<div>" + badge + "<b>" + esc(TYPE_LABEL[r.type] || r.type) + "</b> · " + busText +
             (r.place ? " · " + esc(r.place) : "") + "</div>" +
@@ -174,7 +175,28 @@
         if (res.ok && window.loadNotices) loadNotices();
     };
 
+    // Red banner on every admin tab while an SOS is still "New"
+    async function checkSos() {
+        try {
+            var res = await fetch("/admin/reports?status=NEW", { cache: "no-store" });
+            if (!res.ok) return;
+            var sos = (await res.json()).filter(function (r) { return r.type === "SOS"; });
+            var bar = document.getElementById("sosBar");
+            if (!bar) {
+                bar = document.createElement("button");
+                bar.id = "sosBar";
+                bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:999;padding:14px;border:0;background:#d92d20;color:#fff;font-weight:800;cursor:pointer;";
+                bar.onclick = function () { switchTab("reports"); loadReports(); };
+                document.body.appendChild(bar);
+            }
+            bar.style.display = sos.length ? "block" : "none";
+            bar.textContent = "🚨 " + sos.length + " new SOS: Bus " + sos.map(function (r) { return r.busNumber; }).join(", ");
+        } catch (e) { /* next poll retries */ }
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
+        checkSos();
+        setInterval(checkSos, 10000);
         loadReports();
         setInterval(function () {
             var f = document.getElementById("reportFilter");
